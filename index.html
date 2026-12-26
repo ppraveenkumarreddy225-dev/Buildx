@@ -266,7 +266,7 @@ async function busy(btn,label,task){const old=btn.innerHTML;btn.disabled=true;bt
 function setupEvents(){
 $$('[data-view]').forEach(b=>b.addEventListener('click',()=>navigate(b.dataset.view)));$$('[data-goto]').forEach(b=>b.addEventListener('click',()=>navigate(b.dataset.goto)));$$('[data-close]').forEach(b=>b.addEventListener('click',()=>closeModal(b.dataset.close)));
 $('#newProjectTop').onclick=$('#newProjectRepo').onclick=$('#heroCreate').onclick=()=>openProject();$('#saveProject').onclick=e=>busy(e.currentTarget,'Saving…',saveProject);$('#repoSearch').oninput=render;$('#repoFilter').onchange=render;
-$('#saveProfile').onclick=async()=>{const u=$('#editUsername').value.trim().toLowerCase();if(u&&!/^[a-z0-9_]{3,24}$/.test(u)){toast('Username must be 3–24 letters, numbers or underscores.');return}profile={name:$('#editName').value.trim(),username:u,bio:$('#editBio').value.trim(),skills:$('#editSkills').value.trim(),plan:profile.plan||'free'};await localSave();if(sb&&user){const {error}=await sb.from('profiles').upsert({id:user.id,username:u||null,display_name:profile.name||null,bio:profile.bio,skills:profile.skills,updated_at:new Date().toISOString()},{onConflict:'id'});if(error){toast('Profile cloud save failed: '+error.message);return}}render();toast('Profile saved.')};
+$('#saveProfile').onclick=async()=>{const u=$('#editUsername').value.trim().toLowerCase();if(u&&!/^[a-z0-9_]{3,24}$/.test(u)){toast('Username must be 3–24 letters, numbers or underscores.');return}profile={name:$('#editName').value.trim(),username:u,bio:$('#editBio').value.trim(),skills:$('#editSkills').value.trim(),plan:profile.plan||'free'};await localSave();if(sb&&user){const {error}=await sb.from('profiles').upsert({id:user.id,username:u||null,display_name:profile.name||null,bio:profile.bio,skills:profile.skills.split(',').map(s=>s.trim()).filter(Boolean),updated_at:new Date().toISOString()},{onConflict:'id'});if(error){toast('Profile cloud save failed: '+error.message);return}}render();toast('Profile saved.')};
 $('#copyProfile').onclick=async()=>{const url=location.origin+location.pathname+'?u='+encodeURIComponent(profile.username);try{await navigator.clipboard.writeText(url);toast('Profile link copied.')}catch{toast('Your profile link: '+url)}};
 $('#accountTop').onclick=()=>openModal('authModal');$('#signInBtn').onclick=()=>openModal('authModal');$('#doSignup').onclick=e=>busy(e.currentTarget,'Creating…',()=>auth('signup'));$('#doLogin').onclick=e=>busy(e.currentTarget,'Signing in…',()=>auth('login'));$('#signOutBtn').onclick=async()=>{if(sb){const {error}=await sb.auth.signOut();if(error){toast('Sign out failed: '+error.message);return}}user=null;projects=[];exploreProjects=[];profile={name:'',username:'',bio:'',skills:'',plan:'free'};await localLoad();setMode();render();toast('Signed out. Cloud workspace cleared from this screen.')};
 $('#exportBackup').onclick=()=>downloadBlob(new Blob([JSON.stringify({projects,profile},null,2)],{type:'application/json'}),'buildwithai-backup.json');
@@ -277,7 +277,75 @@ if($('#openChromeBtn')) $('#openChromeBtn').hidden=true;
 document.addEventListener('click',async e=>{const d=e.target.closest('[data-detail]');if(d){const p=projects.find(x=>x.id===d.dataset.detail)||exploreProjects.find(x=>x.id===d.dataset.detail)||sample.find(x=>x.id===d.dataset.detail);if(p)detail(p)}const ex=e.target.closest('[data-export]');if(ex){const p=projects.find(x=>x.id===ex.dataset.export)||exploreProjects.find(x=>x.id===ex.dataset.export)||sample.find(x=>x.id===ex.dataset.export);await exportProject(p)}const ed=e.target.closest('[data-edit]');if(ed){const p=projects.find(x=>x.id===ed.dataset.edit);if(p)openProject(p)}const del=e.target.closest('[data-delete]');if(del&&confirm('Delete this project?')){const p=projects.find(x=>x.id===del.dataset.delete);if(sb&&user&&p){const cloudPaths=(p.files||[]).filter(f=>f.cloud&&f.path).map(f=>f.path);const {error}=await sb.from('projects').delete().eq('id',p.id);if(error){toast('Delete failed: '+error.message);return}if(cloudPaths.length){const removed=await sb.storage.from('project-files').remove(cloudPaths);if(removed.error)toast('Project deleted, but some stored files could not be cleaned up: '+removed.error.message)}}projects=projects.filter(x=>x.id!==del.dataset.delete);await localSave();render();toast('Project deleted.')}const pv=e.target.closest('[data-preview]');if(pv){const p=projects.find(x=>x.id===pv.dataset.preview)||exploreProjects.find(x=>x.id===pv.dataset.preview);if(p)await previewProject(p)}const fd=e.target.closest('[data-filedownload]');if(fd){const p=projects.find(x=>x.id===fd.dataset.project)||exploreProjects.find(x=>x.id===fd.dataset.project);const f=p?.files?.[Number(fd.dataset.filedownload)];if(f)await downloadFile(f)}const fv=e.target.closest('[data-fileview]');if(fv){const p=projects.find(x=>x.id===fv.dataset.project);const f=p?.files?.[Number(fv.dataset.fileview)];if(f)viewFile(f)}});
 }
 async function auth(kind){if(!sb){$('#authMessage').textContent='Cloud is not configured yet. Local projects still work on this phone.';return}const email=$('#authEmail').value.trim(),password=$('#authPassword').value;if(!email||password.length<8){$('#authMessage').textContent='Enter an email and a password with at least 8 characters.';return}const res=kind==='signup'?await sb.auth.signUp({email,password}):await sb.auth.signInWithPassword({email,password});if(res.error){$('#authMessage').textContent=res.error.message;return}if(kind==='signup'&&!res.data.session){$('#authMessage').textContent='Check your email to confirm the account, then sign in.';return}user=res.data.user||res.data.session?.user;await loadCloud();setMode();closeModal('authModal');toast('Account connected.')}
-async function loadCloud(){if(!sb||!user)return;const [pr,prof]=await Promise.all([sb.from('projects').select('*').order('created_at',{ascending:false}),sb.from('profiles').select('*').eq('id',user.id).maybeSingle()]);if(pr.error){toast('Could not load cloud projects: '+pr.error.message);return}const ids=(pr.data||[]).map(p=>p.id);let fileRows=[];if(ids.length){const fr=await sb.from('project_files').select('*').in('project_id',ids);if(!fr.error)fileRows=fr.data||[]}projects=(pr.data||[]).map(p=>({...p,files:fileRows.filter(f=>f.project_id===p.id).map(f=>({name:f.name,size:f.size_bytes,type:f.content_type,path:f.path,cloud:true}))}));if(prof.data){const sk=prof.data.skills;profile={name:prof.data.display_name||'',username:prof.data.username||'',bio:prof.data.bio||'',skills:Array.isArray(sk)?sk.join(', '):(sk||''),plan:prof.data.plan||'free'};}await localSave();render();await loadExplore()}
+
+async function loadCloud() {
+  if (!sb || !user) return;
+
+  const [pr, prof] = await Promise.all([
+    sb.from('projects')
+      .select('*')
+      .eq('owner_id', user.id)
+      .order('created_at', { ascending: false }),
+
+    sb.from('profiles')
+      .select('*')
+      .eq('id', user.id)
+      .maybeSingle()
+  ]);
+
+  if (pr.error) {
+    toast('Could not load cloud projects: ' + pr.error.message);
+    return;
+  }
+
+  if (prof.error) {
+    toast('Could not load cloud profile: ' + prof.error.message);
+  }
+
+  const ids = (pr.data || []).map(p => p.id);
+  let fileRows = [];
+
+  if (ids.length) {
+    const fr = await sb.from('project_files')
+      .select('*')
+      .in('project_id', ids);
+
+    if (fr.error) {
+      toast('Could not load project files: ' + fr.error.message);
+    } else {
+      fileRows = fr.data || [];
+    }
+  }
+
+  projects = (pr.data || []).map(p => ({
+    ...p,
+    files: fileRows
+      .filter(f => f.project_id === p.id)
+      .map(f => ({
+        name: f.file_name,
+        size: f.size_bytes,
+        type: f.mime_type,
+        path: f.storage_path,
+        cloud: true
+      }))
+  }));
+
+  if (prof.data) {
+    const sk = prof.data.skills;
+
+    profile = {
+      name: prof.data.display_name || '',
+      username: prof.data.username || '',
+      bio: prof.data.bio || '',
+      skills: Array.isArray(sk) ? sk.join(', ') : (sk || ''),
+      plan: prof.data.plan || 'free'
+    };
+  }
+
+  await localSave();
+  render();
+  await loadExplore();
+}
 async function loadExplore(){if(!sb)return;const {data,error}=await sb.from('projects').select('id,name,description,language,visibility,tags,readme,created_at,owner_id').eq('visibility','public').order('created_at',{ascending:false}).limit(30);if(error){$('#exploreNotice').textContent='Could not load public projects: '+error.message;return}const ids=(data||[]).map(p=>p.id);let files=[];if(ids.length){const fr=await sb.from('project_files').select('*').in('project_id',ids);if(!fr.error)files=fr.data||[]}$('#exploreNotice').textContent='Showing public projects shared by BuildX developers.';exploreProjects=(data||[]).map(p=>({...p,files:files.filter(f=>f.project_id===p.id).map(f=>({name:f.name,size:f.size_bytes,type:f.content_type,path:f.path,cloud:true})),sample:true}));$('#exploreProjects').innerHTML=exploreProjects.map(projectCard).join('')||'<div class="empty" style="grid-column:1/-1">No public projects yet. Be the first to publish one.</div>'}
 async function loadPublicProfile(username){if(!sb)return;const {data:p,error}=await sb.from('profiles').select('*').eq('username',username).maybeSingle();if(error||!p){toast('Public profile not found.');return}const {data:pub}=await sb.from('projects').select('*').eq('owner_id',p.id).eq('visibility','public').order('created_at',{ascending:false});const ids=(pub||[]).map(x=>x.id);let files=[];if(ids.length){const fr=await sb.from('project_files').select('*').in('project_id',ids);if(!fr.error)files=fr.data||[]}profile={name:p.display_name,username:p.username,bio:p.bio,skills:Array.isArray(p.skills)?p.skills.join(', '):(p.skills||'')};publicProfileMode=true;navigate('profile');$('#profileEditor').classList.add('hidden');$('#profileName').textContent=profile.name;$('#profileHandle').textContent='@'+profile.username;$('#profileBio').textContent=profile.bio;$('#avatarLetter').textContent=(profile.name||'D').charAt(0).toUpperCase();$('#profileCount').textContent=(pub||[]).length+' public projects';const shared=(pub||[]).map(x=>({...x,files:files.filter(f=>f.project_id===x.id).map(f=>({name:f.name,size:f.size_bytes,type:f.content_type,path:f.path,cloud:true})),sample:true}));exploreProjects=[...shared,...exploreProjects.filter(x=>!shared.some(y=>y.id===x.id))];$('#profileProjects').innerHTML=shared.map(projectCard).join('')||'<div class="empty">No public projects yet.</div>'}
 function setMode(){const connected=!!sb;$('#modePill').textContent=connected?(user?'Cloud connected':'Cloud ready — sign in'):'Local demo mode';$('#authStatus').textContent=user?'Signed in as '+user.email+'. Your projects are stored in your cloud workspace.':'You are using local demo mode. Projects are saved on this device only until cloud setup is completed.';$('#cloudStatus').textContent=connected?'Supabase configured. Sign in to sync repositories and profiles.':'Not configured — local demo mode is active.';$('#cloudStatus').className='notice '+(connected?'':'warning');$('#accountTop').textContent=user?'Account':'Sign in';$('#signInBtn').hidden=!!user;$('#signOutBtn').hidden=!user}
